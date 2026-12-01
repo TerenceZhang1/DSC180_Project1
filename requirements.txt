@@ -9,3 +9,6 @@ scipy
 scikit-learn
 matplotlib
 tqdm
+rfm @ git+https://github.com/aradha/recursive_feature_machines.git@pip_install
+torchmetrics
+datasets

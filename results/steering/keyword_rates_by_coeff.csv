@@ -7,3 +7,11 @@ file,coeff,rate,hits,n
 4.2_steering_Qwen2.5-1.5B-Instruct_L9.csv,1.5,0.0,0,50
 4.2_steering_Qwen2.5-1.5B-Instruct_L9.csv,2.0,0.0,0,50
 4.2_steering_Qwen2.5-1.5B-Instruct_L9.csv,3.0,0.0,0,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,-2.0,0.0,0,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,-1.0,0.0,0,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,0.0,2.0,1,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,0.5,2.0,1,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,1.0,6.0,3,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,1.5,8.0,4,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,2.0,12.0,6,50
+4.2_steering_Qwen2.5-1.5B-Instruct_L9_RFM.csv,3.0,16.0,8,50

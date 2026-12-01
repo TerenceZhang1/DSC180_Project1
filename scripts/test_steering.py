@@ -142,9 +142,12 @@ for alpha in COEFFICIENTS:
     for i, prompt in enumerate(PROMPTS):
         text = generate_with_steering(alpha, prompt)
         rows.append({"coeff": alpha, "prompt_idx": i, "prompt": prompt, "generation": text})
-        print(f">>>{prompt} {text[-100:]}\n")
+        print(f">>>{prompt} {text[-50:]}\n")
 
-output_csv = output_dir / f"4.2_steering_{MODEL_TAG}_L{STEER_LAYER}.csv"
+if "rfm" in str(VECTOR_PATH).lower():
+    output_csv = output_dir / f"4.2_steering_{MODEL_TAG}_L{STEER_LAYER}_RFM.csv"
+else:
+    output_csv = output_dir / f"4.2_steering_{MODEL_TAG}_L{STEER_LAYER}.csv"
 pd.DataFrame(rows).to_csv(output_csv, index=False)
 print("Saved", output_csv)
 
