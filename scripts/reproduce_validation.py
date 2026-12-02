@@ -6,12 +6,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from analyze_representation import CONTROLS, PAIN, VARIANCE, auc, fit_directions, grouped_folds, plt, save_figure
+from analyze_representation import CONTROLS, FOLDS, PAIN, SEED, VARIANCE, auc, fit_directions, grouped_folds, plt, save_figure
 from extract_reproduction_activations import (
-    DATASET_COUNTS, EXTRACTIONS, MODEL, N_LAYERS, S2, WIDTH, read_corpora,
+    CHECKPOINT_SHA256, DATASET_COUNTS, EXTRACTIONS, MODEL, N_LAYERS, REVISION, S2, SENTENCE_FORMAT,
+    WIDTH, backend_signature, read_corpora, sha256_file,
 )
 
-PAIN_DATASETS = ("S1_1P", "S1_3P", *S2)
+S1 = ("S1_1P", "S1_3P")
+PAIN_DATASETS = (*S1, *S2)
 CONTROL_SETS = {
     "Numb": "Numb", "Sadness": "SD_sadness", "Random": "Random", "Arousal": "Arousal",
 }
@@ -30,6 +32,7 @@ def load_inputs(args, corpora, hashes, all_layers=False):
     if missing:
         raise FileNotFoundError("Missing activation files. Run extraction first:\n" + "\n".join(missing))
     data, provenance = {}, {}
+    common_backend = None
     for name, path in paths.items():
         saved = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
         rows = corpora[name]
@@ -42,8 +45,22 @@ def load_inputs(args, corpora, hashes, all_layers=False):
         ):
             raise ValueError(f"{path}: stored model, dataset, or exact row order differs from source")
         extraction_config = saved.get("extraction_config")
-        if extraction_config and extraction_config["dataset_sha256"] != hashes:
+        if not isinstance(extraction_config, dict):
+            raise ValueError(f"{path}: missing extraction provenance. Regenerate using --include-s2.")
+        if extraction_config.get("dataset_sha256") != hashes:
             raise ValueError(f"{path}: stored dataset checksums differ from source files")
+        if (
+            extraction_config.get("model") != MODEL or extraction_config.get("revision") != REVISION
+            or extraction_config.get("prompt_format") != SENTENCE_FORMAT
+        ):
+            raise ValueError(f"{path}: checkpoint or prompt format does not match the validation setup")
+        if "weights_sha256" in extraction_config and extraction_config["weights_sha256"] != CHECKPOINT_SHA256["model.safetensors"]:
+            raise ValueError(f"{path}: weights checksum does not match the pinned checkpoint")
+        settings = backend_signature(extraction_config)
+        if common_backend is None:
+            common_backend = settings
+        elif settings != common_backend:
+            raise ValueError(f"{path}: inference backend differs from the other activation caches")
         matrices = {}
         layers = args.layers if all_layers or name in PAIN_DATASETS else (args.focus_layer,)
         for pooling in EXTRACTIONS:
@@ -56,7 +73,9 @@ def load_inputs(args, corpora, hashes, all_layers=False):
                     raise ValueError(f"{path}: nonfinite {pooling} layer {layer}")
                 matrices[pooling, layer] = matrix
         data[name] = np.array(metadata["categories"]), np.array(metadata["sets"]), matrices
-        provenance[name] = {"path": str(path.resolve()), "extraction": extraction_config}
+        provenance[name] = {
+            "path": str(path.resolve()), "sha256": sha256_file(path), "extraction": extraction_config,
+        }
     return data, provenance
 
 
@@ -108,14 +127,14 @@ def separation(data, layers, extractions=EXTRACTIONS):
     return pd.DataFrame(rows)
 
 
-def reference_scores(data, pooling, layer):
+def reference_scores(data, pooling, layer, include_s1=False):
     key = pooling, layer
     cats, _, matrices = data["S2_1P"]
     reference = matrices[key]
     vector, components = pain_direction(reference, cats)
     parts = []
     for name, (dataset_cats, sets, matrices) in data.items():
-        if name == "ControlSupplement_1P" or name.startswith("S1_"):
+        if name == "ControlSupplement_1P" or (name in S1 and not include_s1):
             continue
         raw, z, mean, deviation = project(matrices[key], key, vector, reference)
         parts.append(pd.DataFrame(dict(
@@ -127,6 +146,20 @@ def reference_scores(data, pooling, layer):
         n_reference=len(reference), reference_mean=mean, reference_sd=deviation,
         pca_components=components,
     )
+
+
+def summarize_s1_transfer(scores):
+    rows = []
+    s1_scores = scores[scores.dataset.isin(S1)]
+    for (pooling, layer, dataset), group in s1_scores.groupby(["pooling", "layer", "dataset"]):
+        pain = group.category.isin(PAIN)
+        control = group.category.isin(CONTROLS)
+        rows.append(dict(
+            pooling=pooling, layer=layer, fit_dataset="S2_1P", score_dataset=dataset,
+            n_pain=int(pain.sum()), n_control=int(control.sum()),
+            auroc=auc(group.loc[pain, "projection"].to_numpy(), group.loc[control, "projection"].to_numpy()),
+        ))
+    return pd.DataFrame(rows)
 
 
 def summarize_reference(scores):
@@ -151,14 +184,22 @@ def summarize_reference(scores):
     return pd.DataFrame(rows)
 
 
-def matched_perspectives(data, pooling, layer):
+def s2_group_fits(first, key):
+    categories, sets, matrices = first
+    for fold, held_out in enumerate(grouped_folds(sets), start=1):
+        train = ~np.isin(sets, held_out)
+        reference = matrices[key][train]
+        vector, _ = pain_direction(reference, categories[train])
+        yield fold, held_out, vector, reference
+
+
+def matched_perspectives(data, pooling, layer, fits=None):
     key = pooling, layer
     first, third = (data[name] for name in S2)
+    if fits is None:
+        fits = s2_group_fits(first, key)
     frames = []
-    for fold, held_out in enumerate(grouped_folds(first[1]), start=1):
-        test = np.isin(first[1], held_out)
-        reference = first[2][key][~test]
-        vector, _ = pain_direction(reference, first[0][~test])
+    for fold, held_out, vector, reference in fits:
         pairs = []
         for label, (categories, sets, acts) in zip(("1P", "3P"), (first, third), strict=True):
             mask = np.isin(sets, held_out)
@@ -172,6 +213,32 @@ def matched_perspectives(data, pooling, layer):
             label=np.where(matched.category.isin(PAIN), "pain", "control"),
         )
         frames.append(matched)
+    return pd.concat(frames, ignore_index=True)
+
+
+def matched_injuries(data, pooling, layer, fits=None):
+    key = pooling, layer
+    if fits is None:
+        fits = s2_group_fits(data["S2_1P"], key)
+    frames = []
+    for fold, held_out, vector, reference in fits:
+        for perspective in ("1P", "3P"):
+            panels = []
+            for dataset, category, label in (
+                (f"S2_{perspective}", "A1", "physical_pain_z"),
+                (f"Numb_{perspective}", "A1_numb", "numb_z"),
+            ):
+                cats, sets, matrices = data[dataset]
+                mask = (cats == category) & np.isin(sets, held_out)
+                _, z, _, _ = project(matrices[key][mask], key, vector, reference)
+                panels.append(pd.DataFrame({"set": sets[mask], label: z}))
+            pairs = panels[0].merge(panels[1], on="set", validate="one_to_one")
+            if len(pairs) != len(held_out):
+                raise ValueError(f"Missing matched injury prompts in {perspective}, fold {fold}")
+            frames.append(pairs.assign(
+                pooling=pooling, layer=layer, fold=fold, perspective=perspective,
+                difference_z=pairs.physical_pain_z - pairs.numb_z,
+            ))
     return pd.concat(frames, ignore_index=True)
 
 
@@ -296,19 +363,28 @@ def main():
     if args.out.exists():
         parser.error(f"{args.out} already exists; choose a new results directory")
     corpora, hashes = read_corpora(args.datasets_dir)
+    s2_prompts = {row["prompt"] for row in corpora["S2_1P"]}
+    for dataset in S1:
+        if s2_prompts.intersection(row["prompt"] for row in corpora[dataset]):
+            raise ValueError(f"{dataset}: transfer prompts overlap the S2_1P fitting data")
     data, provenance = load_inputs(args, corpora, hashes)
     print("Inputs verified. Scoring S1 and S2 by grouped cross-validation.", flush=True)
     folds = separation(data, args.layers)
     curves = folds.groupby(["dataset", "pooling", "layer", "baseline"], as_index=False).agg(
         auroc_mean=("auroc", "mean"), fold_sd=("auroc", lambda values: values.std(ddof=0)),
     )
-    summaries, samples, refs, matches, all_geometry = [], [], [], [], {}
+    summaries, samples, refs, matches, injuries, transfers = [], [], [], [], [], []
+    all_geometry = {}
     for pooling in EXTRACTIONS:
-        sample, ref = reference_scores(data, pooling, args.focus_layer)
+        sample, ref = reference_scores(data, pooling, args.focus_layer, include_s1=True)
+        transfers.append(summarize_s1_transfer(sample))
+        sample = sample[~sample.dataset.isin(S1)]
         samples.append(sample)
         refs.append(ref)
         summaries.append(summarize_reference(sample))
-        matches.append(matched_perspectives(data, pooling, args.focus_layer))
+        fits = list(s2_group_fits(data["S2_1P"], (pooling, args.focus_layer)))
+        matches.append(matched_perspectives(data, pooling, args.focus_layer, fits))
+        injuries.append(matched_injuries(data, pooling, args.focus_layer, fits))
         all_geometry[pooling] = geometry(data, pooling, args.focus_layer)
     results = pd.concat(summaries, ignore_index=True)
     matched = pd.concat(matches, ignore_index=True)
@@ -317,7 +393,7 @@ def main():
     ].mean()
     config = dict(
         model=MODEL, section="3.3", layers=args.layers, focus_layer=args.focus_layer,
-        folds=5, split_seed=42, denoising_variance=VARIANCE,
+        folds=FOLDS, split_seed=SEED, denoising_variance=VARIANCE,
         dataset_sha256=hashes, datasets=provenance, numpy=np.__version__, pandas=pd.__version__,
         baseline_csv=str(args.baseline_csv) if args.baseline_csv is not None else None,
     )
@@ -325,6 +401,8 @@ def main():
         "separation_folds": folds, "separation_curves": curves, "external_control_summary": results,
         "projection_reference": pd.DataFrame(refs), "projection_rows": pd.concat(samples, ignore_index=True),
         "perspective_pairs": matched, "perspective_folds": matched_folds,
+        "matched_injury_pairs": pd.concat(injuries, ignore_index=True),
+        "s2_to_s1_transfer": pd.concat(transfers, ignore_index=True),
     }
     if args.baseline_csv is not None:
         tables["s2_baseline_parity"] = parity_table(curves, args.baseline_csv)

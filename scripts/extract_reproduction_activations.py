@@ -6,6 +6,16 @@ from pathlib import Path
 
 MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+CHECKPOINT_SHA256 = {
+    "config.json": "98d2ff8cc47488d08a2b0b3acf4eb99ef210779b42bd48605f6b8e36acdbf670",
+    "tokenizer_config.json": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+    "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    "merges.txt": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    "model.safetensors": "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee",
+}
+BACKEND_FIELDS = ("model", "revision", "dtype", "device", "torch", "transformers", "attention")
+SENTENCE_FORMAT = "exact original strings without chat templates"
 N_LAYERS, WIDTH = 28, 1536
 EXTRACTIONS = ("final_token", "mean")
 MAIN_JSON = "3.1_pain_and_control_datasets.json"
@@ -17,6 +27,31 @@ DATASET_COUNTS = {
     "ControlSupplement_1P": 100,
 }
 S2 = ("S2_1P", "S2_3P")
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_local_checkpoint(directory):
+    overrides = ("added_tokens.json", "special_tokens_map.json", "chat_template.jinja", "chat_templates")
+    if any((directory / name).exists() for name in overrides):
+        raise ValueError(f"{directory}: unexpected tokenizer overrides in the local checkpoint")
+    for name, expected in CHECKPOINT_SHA256.items():
+        path = directory / name
+        if not path.is_file() or sha256_file(path) != expected:
+            raise ValueError(f"{path}: expected the official file from Qwen revision {REVISION}")
+
+
+def backend_signature(config):
+    settings = tuple(config.get(field) for field in BACKEND_FIELDS)
+    if not all(settings):
+        raise ValueError("Missing inference backend settings")
+    return settings
 
 
 def read_corpora(directory):
@@ -50,6 +85,8 @@ def load_checkpoint(args):
         raise RuntimeError("CUDA is unavailable. Use the DSMLP GPU container or --device cpu --dtype float32.")
     if args.device == "cpu":
         torch.set_num_threads(args.cpu_threads)
+    if args.checkpoint is not None:
+        verify_local_checkpoint(args.checkpoint)
     checkpoint = args.checkpoint or MODEL
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, revision=REVISION)
     tokenizer.padding_side = "right"
@@ -66,6 +103,7 @@ def load_checkpoint(args):
         model=MODEL, revision=REVISION, checkpoint=str(checkpoint), dtype=args.dtype,
         device=args.device, torch=str(torch.__version__), transformers=transformers.__version__,
         attention=model.config._attn_implementation, batch_size=args.batch_size,
+        weights_sha256=CHECKPOINT_SHA256["model.safetensors"],
     )
     return model, tokenizer, backend
 
@@ -74,7 +112,7 @@ def save_activations(corpora, selected, layers, args, hashes):
     import torch
 
     model, tokenizer, backend = load_checkpoint(args)
-    backend.update(prompt_format="exact original strings without chat templates",
+    backend.update(prompt_format=SENTENCE_FORMAT,
                    dataset_sha256=hashes, layers=layers)
     args.out.mkdir(parents=True, exist_ok=True)
     lengths = []

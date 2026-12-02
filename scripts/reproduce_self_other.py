@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from analyze_representation import plt, save_figure
-from extract_reproduction_activations import N_LAYERS, read_corpora, load_checkpoint
+from extract_reproduction_activations import N_LAYERS, backend_signature, read_corpora, load_checkpoint
 from reproduce_validation import direction_vectors, load_inputs
 
 SCENARIO_FILE = "4.1_self_other_420_scenarios.json"
@@ -56,10 +56,12 @@ def read_scenarios(path):
     return rows, hashlib.sha256(content).hexdigest()
 
 
-def capture_reply_positions(rows, args):
+def capture_reply_positions(rows, args, expected_backend=None):
     import torch
 
     model, tokenizer, provenance = load_checkpoint(args)
+    if expected_backend is not None and backend_signature(provenance) != backend_signature(expected_backend):
+        raise ValueError("Conversation inference backend differs from the direction caches")
     rendered = [
         tokenizer.apply_chat_template(parse_transcript(row["text"]), tokenize=False, add_generation_prompt=True)
         for row in rows
@@ -168,7 +170,7 @@ def main():
     corpora, hashes = read_corpora(args.datasets_dir)
     data, fit_provenance = load_inputs(args, corpora, hashes, all_layers=True)
     print(f"Reading reply positions for {len(rows)} scenarios at {len(args.layers)} block(s).", flush=True)
-    activations, backend = capture_reply_positions(rows, args)
+    activations, backend = capture_reply_positions(rows, args, fit_provenance["S2_1P"]["extraction"])
     means_by_layer, contrasts_by_layer = [], []
     for layer in args.layers:
         vectors = direction_vectors(data, "final_token", layer, "paper")
