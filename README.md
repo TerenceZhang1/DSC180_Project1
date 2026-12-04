@@ -22,16 +22,29 @@ Original implementation: https://github.com/valen-research/Pain-axis
 
 Our initial experiments use Qwen2.5-1.5B-Instruct on UCSD DSMLP.
 
-We extract final-token and mean-token hidden activations across all 28 transformer layers using first-person and third-person prompts from the original paper's datasets. Pain directions are constructed using PCA-denoised Difference-in-Means and evaluated through five-fold cross-validation grouped by sentence set. We also implement activation steering by modifying the model's hidden representations during generation.
+We extract final-token and mean-token hidden activations across all 28 transformer layers using first-person and third-person prompts from the original paper's datasets. Pain directions are constructed using PCA-denoised Difference-in-Means and evaluated through five-fold cross-validation grouped by sentence set. We also implement activation steering by modifying the model's hidden representations during generation. Other pain directions were built using RFMs and evaluated the same way. They were steered with the same method as DiM, and the resulting AUCs were compared and analyzed.
 
-Other pain directions were built using RFMs and evaluated the same way. They were steered with the same method as DiM, and the resulting AUCs were compared and analyzed.
+## Reproducing this Experiment:
 
-## AI use statement:
+1. Clone the repo and `cd` into it. Run the commands below from the folder that contains `environment.yml` and `requirements.txt`.
+
+2. Create the environment:
+   ```bash
+   conda env create -f environment.yml
+   ```
+3. Activate it:
+   ```bash
+   conda activate pain-axis-reproduction
+   ```
+4. Clone the original repo (https://github.com/valen-research/Pain-axis) so it is a sibling directory of this repo.
+
+5. Scripts can be found in `scripts/`, which will write in `results/`. Run scripts in the root directory of this repo.
+
+## AI Use Statement:
 
 Claude was used to assist with code development, debugging, troubleshooting technical issues, and documentation. All experiments were conducted and results evaluated by the project team.
 
-
-References
+## References
 
 The Pain Axis: LLMs Represent Self-Directed Harm and Act on It — Original GitHub repository
 
